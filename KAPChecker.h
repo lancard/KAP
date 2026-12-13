@@ -1,5 +1,5 @@
 #pragma once
-#define PROGRAM_VERSION "4.2.0"
+#define PROGRAM_VERSION "4.2.1"
 #include <atomic>
 #include <condition_variable>
 #include <deque>

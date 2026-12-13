@@ -531,15 +531,15 @@ void CKAPChecker::ProcessControllerData(const std::string &callsign, const std::
 			message = callsign;
 
 			if (controller->contains("frequency") && (*controller)["frequency"].is_string())
-				message += " | FREQ " + (*controller)["frequency"].get<std::string>();
+				message += ", FREQ " + (*controller)["frequency"].get<std::string>();
 			if (controller->contains("name") && (*controller)["name"].is_string())
-				message += " | NAME " + (*controller)["name"].get<std::string>();
+				message += ", NAME " + (*controller)["name"].get<std::string>();
 			if (controller->contains("rating") && (*controller)["rating"].is_number_integer())
-				message += " | RATING " + std::to_string((*controller)["rating"].get<int>());
+				message += ", RATING " + std::to_string((*controller)["rating"].get<int>());
 			if (controller->contains("server") && (*controller)["server"].is_string())
-				message += " | SERVER " + (*controller)["server"].get<std::string>();
+				message += ", SERVER " + (*controller)["server"].get<std::string>();
 			if (isAtis && controller->contains("atis_code") && (*controller)["atis_code"].is_string())
-				message += " | INFO " + (*controller)["atis_code"].get<std::string>();
+				message += ", INFO " + (*controller)["atis_code"].get<std::string>();
 
 			std::string controllerText;
 			if (controller->contains("text_atis") && (*controller)["text_atis"].is_array())
