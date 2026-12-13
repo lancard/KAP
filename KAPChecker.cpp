@@ -621,7 +621,24 @@ void CKAPChecker::OnTimer(int Counter)
 
 	for (const HttpResult &result : completedResults)
 	{
-		if (result.Type == HttpRequestType::TransceiverData)
+		if (result.Text.empty())
+		{
+			if (result.Type == HttpRequestType::TransceiverData)
+			{
+				DisplayUserMessage("SYSTEM", "HTTP", "Failed to load transceiver data.", true, true, false, false, false);
+			}
+			else if (result.Type == HttpRequestType::ControllerData)
+			{
+				DisplayUserMessage(result.Key.c_str(), "CONTROLLER",
+								   "Unable to load controller info: HTTP request failed.",
+								   true, true, false, false, false);
+			}
+			else if (result.Type == HttpRequestType::WeatherRadarImage)
+			{
+				DisplayUserMessage("SYSTEM", "HTTP", "Failed to load weather radar image.", true, true, false, false, false);
+			}
+		}
+		else if (result.Type == HttpRequestType::TransceiverData)
 		{
 			ProcessTransceiverData(result.Text);
 		}
