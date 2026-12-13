@@ -18,14 +18,14 @@ BOOL CKAPApp::InitInstance()
 	return TRUE;
 }
 
-CKAPChecker * gpMyPlugin = NULL;
+CKAPChecker * gMyPlugin = NULL;
 
 void __declspec (dllexport) EuroScopePlugInInit(EuroScopePlugIn::CPlugIn ** ppPlugInInstance)
 {
 	AFX_MANAGE_STATE(AfxGetStaticModuleState())
 
 	// create the instance
-	*ppPlugInInstance = gpMyPlugin = new CKAPChecker();
+	*ppPlugInInstance = gMyPlugin = new CKAPChecker();
 }
 
 void __declspec (dllexport) EuroScopePlugInExit(void)
@@ -33,5 +33,5 @@ void __declspec (dllexport) EuroScopePlugInExit(void)
 	AFX_MANAGE_STATE(AfxGetStaticModuleState())
 
 	// delete the instance
-	delete gpMyPlugin;
+	delete gMyPlugin;
 }

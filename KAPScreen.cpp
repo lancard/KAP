@@ -1,16 +1,14 @@
 #include "KAPScreen.h"
+#include "KAPGlobals.h"
+
+using namespace std;
+using namespace EuroScopePlugIn;
 
 #define OBJ_PANEL 17777
 
-extern unordered_map<std::string, CPosition> runway_map;
-extern unordered_map<string, vector<int>> callsignFrequencyMap; // kHz
-extern std::mutex callsignFrequencyMapMutex;
-
-string KHzToString(int khz);
-
 CKAPScreen::CKAPScreen(CKAPChecker *plugin)
 {
-    this->KAPPlugin = plugin;
+    this->m_plugin = plugin;
 
     const char *atcListFontSize = plugin->GetDataFromSettings("ATCListFontSize");
 
@@ -40,7 +38,7 @@ void CKAPScreen::SetFontPixelSize(int pixelSize)
                          DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
 
     std::string value = std::to_string(pixelSize);
-    this->KAPPlugin->SaveDataToSettings("ATCListFontSize",
+    this->m_plugin->SaveDataToSettings("ATCListFontSize",
                                         "ATC List Font Size",
                                         value.c_str());
 }
@@ -61,7 +59,7 @@ namespace
         bool isObs;
     };
 
-    int CallsignRank(const std::string &cs)
+    int GetCallsignRank(const std::string &cs)
     {
         if (cs.rfind("RK", 0) == 0)
             return 0;
@@ -71,13 +69,13 @@ namespace
     }
 
     // 콜사인 마지막 '_' 뒤의 접미사로 시설 종류 판별
-    std::string CallsignSuffix(const std::string &cs)
+    std::string GetCallsignSuffix(const std::string &cs)
     {
         size_t pos = cs.find_last_of('_');
         return (pos == std::string::npos) ? "" : cs.substr(pos + 1);
     }
 
-    int TypeRank(const std::string &suffix)
+    int GetTypeRank(const std::string &suffix)
     {
         if (suffix == "CTR")
             return 0;
@@ -102,8 +100,8 @@ static std::vector<ControllerEntry> CollectControllers(CKAPChecker *plugin)
     // 맵을 한 번만 복사 (락은 여기서만)
     unordered_map<string, vector<int>> freqMap;
     {
-        std::lock_guard<std::mutex> lock(callsignFrequencyMapMutex);
-        freqMap = callsignFrequencyMap;
+        std::lock_guard<std::mutex> lock(gCallsignFrequencyMapMutex);
+        freqMap = gCallsignFrequencyMap;
     }
 
     for (EuroScopePlugIn::CController c = plugin->ControllerSelectFirst();
@@ -113,7 +111,7 @@ static std::vector<ControllerEntry> CollectControllers(CKAPChecker *plugin)
         // 옵저버도 포함해야 하므로 IsController() 필터는 제거
         std::string callsign = c.GetCallsign();
         std::string id = c.GetPositionId();
-        std::string suffix = CallsignSuffix(callsign);
+        std::string suffix = GetCallsignSuffix(callsign);
 
         int primKHz = (int)std::lround(c.GetPrimaryFrequency() * 1000.0);
 
@@ -128,7 +126,7 @@ static std::vector<ControllerEntry> CollectControllers(CKAPChecker *plugin)
                     continue;
                 if (!monitoring.empty())
                     monitoring += ",";
-                monitoring += KHzToString(khz);
+                monitoring += FormatKHzAsString(khz);
             }
         }
 
@@ -145,8 +143,8 @@ static std::vector<ControllerEntry> CollectControllers(CKAPChecker *plugin)
         ControllerEntry e;
         e.callsign = callsign;
         e.text = buf;
-        e.rank = CallsignRank(callsign);
-        e.typeRank = TypeRank(suffix);
+        e.rank = GetCallsignRank(callsign);
+        e.typeRank = GetTypeRank(suffix);
         e.isObs = (suffix == "OBS");
         list.push_back(e);
     }
@@ -180,7 +178,7 @@ void CKAPScreen::OnMoveScreenObject(int ObjectType, const char *sObjectId,
 
 void CKAPScreen::DrawATC(HDC hDC)
 {
-    std::vector<ControllerEntry> controllers = CollectControllers(KAPPlugin);
+    std::vector<ControllerEntry> controllers = CollectControllers(m_plugin);
 
     // 기존 상태 저장 + 고정 폰트 선택 (GetTextMetrics보다 먼저)
     int oldBkMode = SetBkMode(hDC, TRANSPARENT);
@@ -283,24 +281,24 @@ void CKAPScreen::DrawATC(HDC hDC)
 
 void CKAPScreen::DrawOccupiedRunways(HDC hDC)
 {
-    unordered_map<string, string> callsign_approach_runway_map;
+    unordered_map<string, string> callsignApproachRunwayMap;
 
-    KAPPlugin->getApproachRunwayMapCopy(callsign_approach_runway_map);
+    m_plugin->GetApproachRunwayMapCopy(callsignApproachRunwayMap);
 
     HPEN hPenOld;
     HPEN hLinePen = CreatePen(PS_DOT, 1, RGB(255, 255, 0));
     hPenOld = (HPEN)SelectObject(hDC, hLinePen);
 
-    for (const auto &[callsign, runway] : callsign_approach_runway_map)
+    for (const auto &[callsign, runway] : callsignApproachRunwayMap)
     {
         if (runway.empty())
             continue;
 
-        if (runway_map.find(runway) == runway_map.end() || runway_map.find(runway + "-OPPOSITE") == runway_map.end())
+        if (gRunwayMap.find(runway) == gRunwayMap.end() || gRunwayMap.find(runway + "-OPPOSITE") == gRunwayMap.end())
             continue;
 
-        POINT point1 = ConvertCoordFromPositionToPixel(runway_map[runway]);
-        POINT point2 = ConvertCoordFromPositionToPixel(runway_map[runway + "-OPPOSITE"]);
+        POINT point1 = ConvertCoordFromPositionToPixel(gRunwayMap[runway]);
+        POINT point2 = ConvertCoordFromPositionToPixel(gRunwayMap[runway + "-OPPOSITE"]);
 
         // draw line for approach runway
         MoveToEx(hDC, point1.x, point1.y, NULL);
@@ -334,6 +332,12 @@ void CKAPScreen::OnDoubleClickScreenObject(int ObjectType, const char *sObjectId
 
     const std::string &callsign = m_lineCallsigns[idx];
 
-    KAPPlugin->DisplayUserMessage(callsign.c_str(), "SYSTEM", "(Type here)",
+    if (Button == EuroScopePlugIn::BUTTON_RIGHT)
+    {
+        m_plugin->RequestControllerInfo(callsign);
+        return;
+    }
+
+    m_plugin->DisplayUserMessage(callsign.c_str(), "SYSTEM", "(Type here)",
                                   true, true, true, false, false);
 }

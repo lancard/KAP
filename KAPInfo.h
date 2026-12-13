@@ -1,8 +1,6 @@
-// global fix maps
-unordered_map<std::string, CPosition> fir_boundary_fix_map;
-unordered_map<std::string, CPosition> fix_map;
-unordered_map<std::string, CPosition> airport_map;
-unordered_map<std::string, CPosition> runway_map;
+#pragma once
+
+#include "KAPGlobals.h"
 
 #define UNKNOWN 0
 #define CLEARANCE 1
@@ -21,7 +19,7 @@ unordered_map<std::string, CPosition> runway_map;
 class CKAPInfo
 {
 public:
-    string Callsign;
+    std::string Callsign;
     double Latitude;
     double Longitude;
     int Altitude;
@@ -31,23 +29,23 @@ public:
     double GroundSpeed;
     int VerticalSpeed;
     bool isVFR;
-    string PlanSquawk;
-    string CurrentSquawk;
+    std::string PlanSquawk;
+    std::string CurrentSquawk;
     bool isSquawkModeC;
-    string DepartureAirport;
-    string DepartureRunway;
-    string Sid;
-    string DestinationAirport;
-    string DestinationRunway;
-    string Star;
-    string Route;
-    string ScratchPadString;
-    string listenFrequency;
+    std::string DepartureAirport;
+    std::string DepartureRunway;
+    std::string Sid;
+    std::string DestinationAirport;
+    std::string DestinationRunway;
+    std::string Star;
+    std::string Route;
+    std::string ScratchPadString;
+    std::string listenFrequency;
     bool isHearingMyFrequency;
 
-    CPosition MyPosition()
+    EuroScopePlugIn::CPosition MyPosition()
     {
-        CPosition pos;
+        EuroScopePlugIn::CPosition pos;
         pos.m_Latitude = Latitude;
         pos.m_Longitude = Longitude;
         return pos;
@@ -77,13 +75,13 @@ public:
             }
 
             // check 0.15 nm in departure runway
-            string AirportAndDepartureRunway = DepartureAirport + "-" + DepartureRunway;
-            if (runway_map.contains(AirportAndDepartureRunway))
+            std::string AirportAndDepartureRunway = DepartureAirport + "-" + DepartureRunway;
+            if (gRunwayMap.contains(AirportAndDepartureRunway))
             {
-                CPosition runwayPos = runway_map[AirportAndDepartureRunway];
-                CPosition mylocation = MyPosition();
+                EuroScopePlugIn::CPosition runwayPos = gRunwayMap[AirportAndDepartureRunway];
+                EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-                double distanceToRunway = mylocation.DistanceTo(runwayPos);
+                double distanceToRunway = myLocation.DistanceTo(runwayPos);
                 if (distanceToRunway < 0.2)
                 {
                     return READY_FOR_DEP;
@@ -135,7 +133,7 @@ public:
         return UNKNOWN;
     }
 
-    string GetTypeOfFlightString()
+    std::string GetTypeOfFlightString()
     {
         int type = GetTypeOfFlight();
         switch (type)
@@ -200,17 +198,17 @@ public:
         return (DistanceMyLocationFromRunway(DestinationAirport, DestinationRunway) < 0.001);
     }
 
-    double DistanceMyLocationFromRunway(const string &airport, const string &runway)
+    double DistanceMyLocationFromRunway(const std::string &airport, const std::string &runway)
     {
-        string runwayName = airport + "-" + runway;
+        std::string runwayName = airport + "-" + runway;
 
-        if (!runway_map.contains(runwayName))
+        if (!gRunwayMap.contains(runwayName))
         {
             return 100000.0;
         }
 
-        CPosition runwayPos = runway_map[runwayName];
-        CPosition runwayOppositePos = runway_map[runwayName + "-OPPOSITE"];
+        EuroScopePlugIn::CPosition runwayPos = gRunwayMap[runwayName];
+        EuroScopePlugIn::CPosition runwayOppositePos = gRunwayMap[runwayName + "-OPPOSITE"];
 
         double px = Longitude;
         double py = Latitude;
@@ -274,9 +272,9 @@ public:
         return distanceToDeparture < distanceToArrival;
     }
 
-    static const vector<pair<double, double>> &GetRKRRBoundary()
+    static const std::vector<std::pair<double, double>> &GetRKRRBoundary()
     {
-        static const vector<pair<double, double>> rkrrBoundary = {
+        static const std::vector<std::pair<double, double>> rkrrBoundary = {
             {124.0, 38.0},
             {124.85, 38.0},
             {124.90277722222223, 37.9527775},
@@ -339,7 +337,7 @@ public:
 
     double GetDistanceFromRKRRBoundaryInNm()
     {
-        const vector<pair<double, double>> &rkrrBoundary = GetRKRRBoundary();
+        const std::vector<std::pair<double, double>> &rkrrBoundary = GetRKRRBoundary();
         if (rkrrBoundary.size() < 2)
         {
             return 100000.0;
@@ -377,11 +375,11 @@ public:
             double projLon = x1 + t * dx;
             double projLat = y1 + t * dy;
 
-            CPosition myPos;
+            EuroScopePlugIn::CPosition myPos;
             myPos.m_Latitude = Latitude;
             myPos.m_Longitude = Longitude;
 
-            CPosition projPos;
+            EuroScopePlugIn::CPosition projPos;
             projPos.m_Latitude = projLat;
             projPos.m_Longitude = projLon;
 
@@ -404,7 +402,7 @@ public:
 
     bool HasRoute(const char *airwayOrFix)
     {
-        if (Route.find(airwayOrFix) != string::npos)
+        if (Route.find(airwayOrFix) != std::string::npos)
             return true;
         return false;
     }
@@ -597,60 +595,60 @@ public:
 
     double GetDistanceFromDepartureInNm()
     {
-        if (!airport_map.contains(DepartureAirport))
+        if (!gAirportMap.contains(DepartureAirport))
         {
-            CPosition departurePos = airport_map["VHHH"];
-            CPosition mylocation = MyPosition();
+            EuroScopePlugIn::CPosition departurePos = gAirportMap["VHHH"];
+            EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-            return mylocation.DistanceTo(departurePos);
+            return myLocation.DistanceTo(departurePos);
         }
 
-        CPosition departurePos = airport_map[DepartureAirport];
-        CPosition mylocation = MyPosition();
+        EuroScopePlugIn::CPosition departurePos = gAirportMap[DepartureAirport];
+        EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-        return mylocation.DistanceTo(departurePos);
+        return myLocation.DistanceTo(departurePos);
     }
 
     double GetDistanceFromDestinationInNm()
     {
-        if (!airport_map.contains(DestinationAirport))
+        if (!gAirportMap.contains(DestinationAirport))
         {
-            CPosition destinationPos = airport_map["VHHH"];
-            CPosition mylocation = MyPosition();
+            EuroScopePlugIn::CPosition destinationPos = gAirportMap["VHHH"];
+            EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-            return mylocation.DistanceTo(destinationPos);
+            return myLocation.DistanceTo(destinationPos);
         }
 
-        CPosition destinationPos = airport_map[DestinationAirport];
-        CPosition mylocation = MyPosition();
+        EuroScopePlugIn::CPosition destinationPos = gAirportMap[DestinationAirport];
+        EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-        return mylocation.DistanceTo(destinationPos);
+        return myLocation.DistanceTo(destinationPos);
     }
 
     double GetDistanceFromDepartureRunwayInNm()
     {
-        string AirportAndDepartureRunway = DepartureAirport + "-" + DepartureRunway;
+        std::string AirportAndDepartureRunway = DepartureAirport + "-" + DepartureRunway;
 
-        if (!runway_map.contains(AirportAndDepartureRunway))
+        if (!gRunwayMap.contains(AirportAndDepartureRunway))
             return 10000.0;
 
-        CPosition runwayPos = runway_map[AirportAndDepartureRunway];
-        CPosition mylocation = MyPosition();
+        EuroScopePlugIn::CPosition runwayPos = gRunwayMap[AirportAndDepartureRunway];
+        EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-        return mylocation.DistanceTo(runwayPos);
+        return myLocation.DistanceTo(runwayPos);
     }
 
     double GetDistanceFromApproachRunwayInNm()
     {
-        string AirportAndDestinationRunway = DestinationAirport + "-" + DestinationRunway;
+        std::string AirportAndDestinationRunway = DestinationAirport + "-" + DestinationRunway;
 
-        if (!runway_map.contains(AirportAndDestinationRunway))
+        if (!gRunwayMap.contains(AirportAndDestinationRunway))
             return 10000.0;
 
-        CPosition runwayPos = runway_map[AirportAndDestinationRunway];
-        CPosition mylocation = MyPosition();
+        EuroScopePlugIn::CPosition runwayPos = gRunwayMap[AirportAndDestinationRunway];
+        EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-        return mylocation.DistanceTo(runwayPos);
+        return myLocation.DistanceTo(runwayPos);
     }
 
     bool NeedExpeditedDescent()
@@ -675,18 +673,18 @@ public:
     double GetProperAltitudeForDestination()
     {
         // show proper altitude (by 1nm = 300ft rule)
-        double distance_to_destination = GetDistanceFromDestinationInNm();
+        double distanceToDestination = GetDistanceFromDestinationInNm();
 
-        if (distance_to_destination <= 0.0)
+        if (distanceToDestination <= 0.0)
             return 0.0;
 
-        return distance_to_destination * 3.2 * 100;
+        return distanceToDestination * 3.2 * 100;
     }
 
-    double CalculateDistanceInNm(CPosition point)
+    double CalculateDistanceInNm(EuroScopePlugIn::CPosition point)
     {
-        CPosition mylocation = MyPosition();
+        EuroScopePlugIn::CPosition myLocation = MyPosition();
 
-        return mylocation.DistanceTo(point);
+        return myLocation.DistanceTo(point);
     }
 };

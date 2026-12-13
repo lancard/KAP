@@ -2,11 +2,11 @@
 
 #include "KAPChecker.h"
 
-class CKAPScreen : public CRadarScreen
+class CKAPScreen : public EuroScopePlugIn::CRadarScreen
 {
 private:
     HFONT m_font = nullptr;
-    CKAPChecker *KAPPlugin;
+    CKAPChecker *m_plugin;
     bool m_panelMoved = false;
     POINT m_panelPos = {0, 0};
 

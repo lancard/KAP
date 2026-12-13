@@ -1,8 +1,12 @@
 #include "KAPChecker.h"
+#include "KAPGlobals.h"
 #include "KAPInfo.h"
 #include "KAPFixes.h"
 #include "KAPScreen.h"
 #include "json.hpp"
+
+using namespace std;
+using namespace EuroScopePlugIn;
 
 #define RGB_RED RGB(255, 0, 0)
 #define RGB_GREEN RGB(0, 255, 0)
@@ -10,178 +14,6 @@
 #define RGB_YELLOW RGB(255, 255, 0)
 #define HANDOFF_DISTANCE_NM 23.0
 #define FLIGHT_LEVEL_CHANGE_DISTANCE_NM 50.0
-
-// 전역
-unordered_map<string, vector<int>> callsignFrequencyMap; // kHz, 중복 제거, 순서 유지
-std::mutex callsignFrequencyMapMutex;
-
-// 122800015(Hz) -> 122800(kHz). 소수 오차 보정을 위해 반올림
-static int HzToKHz(int hz) { return (hz + 500) / 1000; }
-
-string KHzToString(int khz)
-{
-	char buf[32];
-	snprintf(buf, sizeof(buf), "%d.%03d", khz / 1000, khz % 1000);
-	return buf;
-}
-
-string HttpGet(const string &url)
-{
-	try
-	{
-		int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-		wstring wurl(wlen, 0);
-		MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, &wurl[0], wlen);
-
-		URL_COMPONENTS comp = {0};
-		comp.dwStructSize = sizeof(comp);
-
-		wchar_t host[256] = {};
-		wchar_t path[2048] = {};
-		comp.lpszHostName = host;
-		comp.dwHostNameLength = 256;
-		comp.lpszUrlPath = path;
-		comp.dwUrlPathLength = 2048;
-
-		if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &comp))
-		{
-			return "";
-		}
-
-		bool isHttps = (comp.nScheme == INTERNET_SCHEME_HTTPS);
-		INTERNET_PORT port = comp.nPort;
-
-		HINTERNET hSession = WinHttpOpen(L"HttpClient/1.0",
-										 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-										 WINHTTP_NO_PROXY_NAME,
-										 WINHTTP_NO_PROXY_BYPASS, 0);
-
-		if (!hSession)
-			return "";
-
-		HINTERNET hConnect = WinHttpConnect(hSession, comp.lpszHostName, port, 0);
-		if (!hConnect)
-		{
-			WinHttpCloseHandle(hSession);
-			return "";
-		}
-
-		HINTERNET hRequest = WinHttpOpenRequest(
-			hConnect, L"GET", comp.lpszUrlPath,
-			NULL, WINHTTP_NO_REFERER,
-			WINHTTP_DEFAULT_ACCEPT_TYPES,
-			isHttps ? WINHTTP_FLAG_SECURE : 0);
-
-		if (!hRequest)
-		{
-			WinHttpCloseHandle(hConnect);
-			WinHttpCloseHandle(hSession);
-			return "";
-		}
-
-		BOOL result = WinHttpSendRequest(
-			hRequest,
-			WINHTTP_NO_ADDITIONAL_HEADERS,
-			0,
-			WINHTTP_NO_REQUEST_DATA, 0,
-			0, 0);
-
-		if (!result)
-		{
-			WinHttpCloseHandle(hRequest);
-			WinHttpCloseHandle(hConnect);
-			WinHttpCloseHandle(hSession);
-			return "";
-		}
-
-		result = WinHttpReceiveResponse(hRequest, NULL);
-		if (!result)
-		{
-			WinHttpCloseHandle(hRequest);
-			WinHttpCloseHandle(hConnect);
-			WinHttpCloseHandle(hSession);
-			return "";
-		}
-
-		string response;
-		DWORD sizeAvailable = 0;
-
-		do
-		{
-			sizeAvailable = 0;
-			if (!WinHttpQueryDataAvailable(hRequest, &sizeAvailable))
-				break;
-			if (sizeAvailable == 0)
-				break;
-
-			string buffer(sizeAvailable, 0);
-			DWORD bytesRead = 0;
-			if (!WinHttpReadData(hRequest, &buffer[0], sizeAvailable, &bytesRead))
-				break;
-
-			response.append(buffer.c_str(), bytesRead);
-
-		} while (sizeAvailable > 0);
-
-		WinHttpCloseHandle(hRequest);
-		WinHttpCloseHandle(hConnect);
-		WinHttpCloseHandle(hSession);
-
-		return response;
-	}
-	catch (...)
-	{
-		return "";
-	}
-}
-
-string uppercase(string s)
-{
-	ranges::transform(s, s.begin(),
-					  [](unsigned char c)
-					  { return toupper(c); });
-	return s;
-}
-
-string trim(const string &s)
-{
-	size_t start = 0;
-	while (start < s.size() && isspace(static_cast<unsigned char>(s[start])))
-	{
-		++start;
-	}
-
-	if (start == s.size())
-		return "";
-
-	size_t end = s.size() - 1;
-	while (end > start && isspace(static_cast<unsigned char>(s[end])))
-	{
-		--end;
-	}
-
-	return s.substr(start, end - start + 1);
-}
-
-CPosition GetCPositionFromString(const string &latitude, const string &longitude)
-{
-	CPosition pos;
-	pos.LoadFromStrings(longitude.c_str(), latitude.c_str());
-	return pos;
-}
-
-vector<string> split(const string &str, const string &delim)
-{
-	vector<string> result;
-	size_t start = 0, pos;
-	while ((pos = str.find(delim, start)) != string::npos)
-	{
-		result.push_back(str.substr(start, pos - start));
-		start = pos + delim.size();
-	}
-	result.push_back(str.substr(start));
-	return result;
-}
 
 string GetApproachAdvisory(CKAPInfo &kapinfo)
 {
@@ -489,11 +321,11 @@ string GetApproachAdvisory(CKAPInfo &kapinfo)
 
 void InitializeFixes()
 {
-	for (const char *f : fix_list)
+	for (const char *f : gFixList)
 	{
 		string fix = f;
 
-		vector<string> fixParts = split(fix, ":");
+		vector<string> fixParts = SplitString(fix, ":");
 		if (fixParts.size() < 4)
 			continue;
 
@@ -504,23 +336,23 @@ void InitializeFixes()
 
 		if (fixType == "FIR_BOUNDARY")
 		{
-			fir_boundary_fix_map[fixName] = GetCPositionFromString(fixLatitude, fixLongitude);
+			gFirBoundaryFixMap[fixName] = ParsePositionFromStrings(fixLatitude, fixLongitude);
 			continue;
 		}
 		if (fixType == "FIX")
 		{
-			fix_map[fixName] = GetCPositionFromString(fixLatitude, fixLongitude);
+			gFixMap[fixName] = ParsePositionFromStrings(fixLatitude, fixLongitude);
 			continue;
 		}
 		if (fixType == "AIRPORT")
 		{
-			airport_map[fixName] = GetCPositionFromString(fixLatitude, fixLongitude);
+			gAirportMap[fixName] = ParsePositionFromStrings(fixLatitude, fixLongitude);
 			continue;
 		}
 		if (fixType == "RUNWAY")
 		{
-			runway_map[fixName] = GetCPositionFromString(fixLatitude, fixLongitude);
-			runway_map[fixName + "-OPPOSITE"] = GetCPositionFromString(fixParts[4], fixParts[5]);
+			gRunwayMap[fixName] = ParsePositionFromStrings(fixLatitude, fixLongitude);
+			gRunwayMap[fixName + "-OPPOSITE"] = ParsePositionFromStrings(fixParts[4], fixParts[5]);
 			continue;
 		}
 	}
@@ -540,18 +372,19 @@ CKAPChecker::CKAPChecker(void) : CPlugIn(EuroScopePlugIn::COMPATIBILITY_CODE,
 	RegisterTagItemType("Pilot Frequency", TAG_ITEM_KAP_FREQUENCY);
 	RegisterTagItemType("Destination Airport", TAG_ITEM_KAP_DESTINATION_AIRPORT);
 
-	transceiverWorkerThread = thread(&CKAPChecker::GetTransceiverThreadRunner, this);
+	m_workerThread = thread(&CKAPChecker::RunWorkerThread, this);
 
 	DisplayUserMessage("Message", "KAP", string("KAP Loaded. Please allow 'Standard ES radar screen' drawing in 'plug-ins' menu.").c_str(), false, false, false, false, false);
 }
 
 CKAPChecker::~CKAPChecker(void)
 {
-	terminateSignal = true;
+	m_terminateSignal = true;
+	m_workerWakeCondition.notify_all();
 	// join the thread
-	if (transceiverWorkerThread.joinable())
+	if (m_workerThread.joinable())
 	{
-		transceiverWorkerThread.join();
+		m_workerThread.join();
 	}
 	DisplayUserMessage("Message", "KAP", string("KAP Unloaded.").c_str(), false, false, false, false, false);
 }
@@ -578,60 +411,207 @@ bool CKAPChecker::OnCompileCommand(const char *sCommand)
 	return false;
 }
 
-void CKAPChecker::GetTransceiverThreadRunner()
+void CKAPChecker::RunWorkerThread()
 {
-	while (!terminateSignal.load())
+	while (!m_terminateSignal.load())
 	{
-		try
+		HttpRequest request;
 		{
-			nlohmann::json list = nlohmann::json::parse(HttpGet("https://data.vatsim.net/v3/transceivers-data.json"));
-
-			unordered_map<string, vector<int>> tempAll;
-
-			for (const auto &item : list)
-			{
-				if (!item.contains("callsign") || !item.contains("transceivers") ||
-					!item["transceivers"].is_array() || item["transceivers"].empty())
-					continue;
-
-				vector<int> freqs;
-
-				for (const auto &t : item["transceivers"])
+			std::unique_lock<std::mutex> lock(m_httpQueueMutex);
+			m_workerWakeCondition.wait(
+				lock,
+				[this]
 				{
-					if (!t.contains("frequency") || !t["frequency"].is_number())
-						continue;
+					return m_terminateSignal.load() || !m_pendingHttpRequests.empty();
+				});
 
-					int khz = HzToKHz(t["frequency"].get<int>());
-					if (khz <= 0)
-						continue;
+			if (m_terminateSignal.load())
+				break;
 
-					if (std::find(freqs.begin(), freqs.end(), khz) == freqs.end())
-						freqs.push_back(khz);
-				}
-
-				if (!freqs.empty())
-					tempAll[item["callsign"].get<string>()] = std::move(freqs);
-			}
-
-			lock_guard<mutex> lock(callsignFrequencyMapMutex);
-			callsignFrequencyMap.swap(tempAll);
-		}
-		catch (...)
-		{
+			request = std::move(m_pendingHttpRequests.front());
+			m_pendingHttpRequests.pop_front();
 		}
 
-		for (int i = 0; i < 30 && !terminateSignal.load(); ++i)
+		HttpResult result{request.Type, request.Key, GetHttpText(request.Url)};
 		{
-			this_thread::sleep_for(chrono::seconds(1));
+			std::lock_guard<std::mutex> lock(m_httpQueueMutex);
+			m_completedHttpResults.push_back(std::move(result));
 		}
 	}
 }
 
+void CKAPChecker::QueueHttpRequest(HttpRequestType type, const std::string &key, const std::string &url)
+{
+	{
+		std::lock_guard<std::mutex> lock(m_httpQueueMutex);
+		const std::string requestKey = std::to_string(static_cast<int>(type)) + ":" + key;
+		if (!m_activeHttpRequests.insert(requestKey).second)
+			return;
+
+		m_pendingHttpRequests.push_back({type, key, url});
+	}
+	m_workerWakeCondition.notify_one();
+}
+
+void CKAPChecker::ProcessTransceiverData(const std::string &text)
+{
+	try
+	{
+		nlohmann::json list = nlohmann::json::parse(text);
+		unordered_map<string, vector<int>> tempAll;
+
+		for (const auto &item : list)
+		{
+			if (!item.contains("callsign") || !item.contains("transceivers") ||
+				!item["transceivers"].is_array() || item["transceivers"].empty())
+				continue;
+
+			vector<int> freqs;
+			for (const auto &t : item["transceivers"])
+			{
+				if (!t.contains("frequency") || !t["frequency"].is_number())
+					continue;
+
+				int khz = ConvertHzToKHz(t["frequency"].get<int>());
+				if (khz <= 0)
+					continue;
+
+				if (std::find(freqs.begin(), freqs.end(), khz) == freqs.end())
+					freqs.push_back(khz);
+			}
+
+			if (!freqs.empty())
+				tempAll[item["callsign"].get<string>()] = std::move(freqs);
+		}
+
+		lock_guard<mutex> lock(gCallsignFrequencyMapMutex);
+		gCallsignFrequencyMap.swap(tempAll);
+	}
+	catch (...)
+	{
+	}
+}
+
+void CKAPChecker::ProcessControllerData(const std::string &callsign, const std::string &text)
+{
+	std::string message;
+
+	try
+	{
+		const nlohmann::json data = nlohmann::json::parse(text);
+		const nlohmann::json *controller = nullptr;
+		bool isAtis = false;
+
+		for (const char *collection : {"controllers", "atis"})
+		{
+			if (!data.contains(collection) || !data[collection].is_array())
+				continue;
+
+			for (const nlohmann::json &item : data[collection])
+			{
+				if (item.contains("callsign") && item["callsign"].is_string() &&
+					item["callsign"].get<std::string>() == callsign)
+				{
+					controller = &item;
+					isAtis = std::string(collection) == "atis";
+					break;
+				}
+			}
+
+			if (controller)
+				break;
+		}
+
+		if (controller)
+		{
+			message = callsign;
+
+			if (controller->contains("frequency") && (*controller)["frequency"].is_string())
+				message += " | FREQ " + (*controller)["frequency"].get<std::string>();
+			if (controller->contains("name") && (*controller)["name"].is_string())
+				message += " | NAME " + (*controller)["name"].get<std::string>();
+			if (controller->contains("rating") && (*controller)["rating"].is_number_integer())
+				message += " | RATING " + std::to_string((*controller)["rating"].get<int>());
+			if (controller->contains("server") && (*controller)["server"].is_string())
+				message += " | SERVER " + (*controller)["server"].get<std::string>();
+			if (isAtis && controller->contains("atis_code") && (*controller)["atis_code"].is_string())
+				message += " | INFO " + (*controller)["atis_code"].get<std::string>();
+
+			std::string controllerText;
+			if (controller->contains("text_atis") && (*controller)["text_atis"].is_array())
+			{
+				for (const nlohmann::json &line : (*controller)["text_atis"])
+				{
+					if (!line.is_string())
+						continue;
+					if (!controllerText.empty())
+						controllerText += " ";
+					controllerText += line.get<std::string>();
+				}
+			}
+
+			if (!controllerText.empty())
+			{
+				message += " | ";
+				message += controllerText;
+			}
+		}
+	}
+	catch (const std::exception &ex)
+	{
+		message = std::string("Unable to load controller info: ") + ex.what();
+	}
+
+	if (message.empty())
+		message = "Controller information is not currently available.";
+
+	DisplayUserMessage(callsign.c_str(), "CONTROLLER", message.c_str(),
+					   true, true, false, false, false);
+}
+
+void CKAPChecker::RequestControllerInfo(const std::string &callsign)
+{
+	QueueHttpRequest(
+		HttpRequestType::ControllerData,
+		callsign,
+		"https://data.vatsim.net/v3/vatsim-data.json");
+}
+
 void CKAPChecker::OnTimer(int Counter)
 {
+	if (Counter % 30 == 0)
+	{
+		QueueHttpRequest(
+			HttpRequestType::TransceiverData,
+			"",
+			"https://data.vatsim.net/v3/transceivers-data.json");
+	}
+
 	if (Counter % 60 == 0)
 	{
-		clearApproachRunwayMap();
+		ClearApproachRunwayMap();
+	}
+
+	std::deque<HttpResult> completedResults;
+	{
+		std::lock_guard<std::mutex> lock(m_httpQueueMutex);
+		completedResults.swap(m_completedHttpResults);
+	}
+
+	for (const HttpResult &result : completedResults)
+	{
+		if (result.Type == HttpRequestType::TransceiverData)
+		{
+			ProcessTransceiverData(result.Text);
+		}
+		else if (result.Type == HttpRequestType::ControllerData)
+		{
+			ProcessControllerData(result.Key, result.Text);
+		}
+
+		std::lock_guard<std::mutex> lock(m_httpQueueMutex);
+		m_activeHttpRequests.erase(
+			std::to_string(static_cast<int>(result.Type)) + ":" + result.Key);
 	}
 }
 
@@ -645,25 +625,25 @@ CRadarScreen *CKAPChecker::OnRadarScreenCreated(const char *sDisplayName,
 	return m_screen;
 }
 
-void CKAPChecker::clearApproachRunwayMap()
+void CKAPChecker::ClearApproachRunwayMap()
 {
-	lock_guard<mutex> lock(callsignApproachRunwayMapMutex);
-	callsignApproachRunwayMap.clear();
+	lock_guard<mutex> lock(m_approachRunwayMutex);
+	m_approachRunwayMap.clear();
 }
 
-void CKAPChecker::setCallsignApproachRunwayMap(const string &callsign, const string &runway)
+void CKAPChecker::SetCallsignApproachRunwayMap(const string &callsign, const string &runway)
 {
-	lock_guard<mutex> lock(callsignApproachRunwayMapMutex);
-	callsignApproachRunwayMap[callsign] = runway;
+	lock_guard<mutex> lock(m_approachRunwayMutex);
+	m_approachRunwayMap[callsign] = runway;
 }
 
-void CKAPChecker::getApproachRunwayMapCopy(unordered_map<string, string> &outputMap)
+void CKAPChecker::GetApproachRunwayMapCopy(unordered_map<string, string> &outputMap)
 {
-	lock_guard<mutex> lock(callsignApproachRunwayMapMutex);
-	outputMap = callsignApproachRunwayMap;
+	lock_guard<mutex> lock(m_approachRunwayMutex);
+	outputMap = m_approachRunwayMap;
 }
 
-void CKAPChecker::setTag(char *target, int *targetColorCode, COLORREF *targetColor, int colorCode, COLORREF color, const char *format, ...)
+void CKAPChecker::SetTag(char *target, int *targetColorCode, COLORREF *targetColor, int colorCode, COLORREF color, const char *format, ...)
 {
 	if (colorCode != TAG_COLOR_DEFAULT)
 	{
@@ -690,77 +670,6 @@ int CKAPChecker::GetMyFrequencyKHz()
 	return (khz >= 100000) ? khz : 0; // 기존의 "6자리 미만이면 UNKNOWN"과 동일한 기준
 }
 
-COLORREF HSVtoRGB(double h, double s, double v)
-{
-	double c = v * s;
-	double x = c * (1.0 - fabs(fmod(h / 60.0, 2.0) - 1.0));
-	double m = v - c;
-
-	double r = 0, g = 0, b = 0;
-
-	if (h < 60)
-	{
-		r = c;
-		g = x;
-		b = 0;
-	}
-	else if (h < 120)
-	{
-		r = x;
-		g = c;
-		b = 0;
-	}
-	else if (h < 180)
-	{
-		r = 0;
-		g = c;
-		b = x;
-	}
-	else if (h < 240)
-	{
-		r = 0;
-		g = x;
-		b = c;
-	}
-	else if (h < 300)
-	{
-		r = x;
-		g = 0;
-		b = c;
-	}
-	else
-	{
-		r = c;
-		g = 0;
-		b = x;
-	}
-
-	BYTE R = (BYTE)((r + m) * 255);
-	BYTE G = (BYTE)((g + m) * 255);
-	BYTE B = (BYTE)((b + m) * 255);
-
-	return RGB(R, G, B);
-}
-
-COLORREF GetColorForDestinationAirport(const char *airport)
-{
-	uint32_t hash = 2166136261u; // FNV-1a
-
-	while (*airport)
-	{
-		hash ^= (uint8_t)*airport++;
-		hash *= 16777619u;
-	}
-
-	double hue = fmod(hash * 137.508, 360.0);
-
-	return HSVtoRGB(
-		hue,
-		0.85, // Saturation
-		0.85  // Value
-	);
-}
-
 void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget, int ItemCode, int TagData,
 							   char sItemString[16], int *pColorCode, COLORREF *pRGB, double *pFontSize)
 {
@@ -770,7 +679,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	if (ItemCode == TAG_ITEM_KAP_DESTINATION_AIRPORT)
 	{
 		const char *destinationAirport = FlightPlan.GetFlightPlanData().GetDestination();
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, GetColorForDestinationAirport(destinationAirport), "%s", destinationAirport);
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, GetDestinationAirportColor(destinationAirport), "%s", destinationAirport);
 		return;
 	}
 
@@ -801,11 +710,11 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	kapinfo.isSquawkModeC = RadarTarget.GetPosition().GetTransponderC();
 	kapinfo.ScratchPadString = FlightPlan.GetControllerAssignedData().GetScratchPadString();
 	{
-		lock_guard<mutex> lock(callsignFrequencyMapMutex);
-		auto it = callsignFrequencyMap.find(kapinfo.Callsign);
-		if (it != callsignFrequencyMap.end() && !it->second.empty())
+		lock_guard<mutex> lock(gCallsignFrequencyMapMutex);
+		auto it = gCallsignFrequencyMap.find(kapinfo.Callsign);
+		if (it != gCallsignFrequencyMap.end() && !it->second.empty())
 		{
-			kapinfo.listenFrequency = KHzToString(it->second[0]);
+			kapinfo.listenFrequency = FormatKHzAsString(it->second[0]);
 			kapinfo.isHearingMyFrequency = std::find(it->second.begin(), it->second.end(), GetMyFrequencyKHz()) != it->second.end();
 		}
 		else
@@ -819,7 +728,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	if (ItemCode == TAG_ITEM_KAP_STATUS)
 	{
 		string flightTypeString = kapinfo.GetTypeOfFlightString();
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_BLUE, "%s", flightTypeString.c_str());
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_BLUE, "%s", flightTypeString.c_str());
 		return;
 	}
 
@@ -827,11 +736,11 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	{
 		if (kapinfo.isHearingMyFrequency)
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "%s", "MY_FREQ");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "%s", "MY_FREQ");
 		}
 		else
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "%s", kapinfo.listenFrequency.c_str());
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "%s", kapinfo.listenFrequency.c_str());
 		}
 		return;
 	}
@@ -843,7 +752,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 			if (!kapinfo.isCloserToDepartureThanArrival() && !kapinfo.IsClearedApproach() && !kapinfo.IsClearedVisualApproach())
 			{
 				string advisory = GetApproachAdvisory(kapinfo);
-				setTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "%s", advisory.c_str());
+				SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "%s", advisory.c_str());
 			}
 		}
 		return;
@@ -866,7 +775,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	{
 		incursionRunway = kapinfo.DestinationAirport + "-" + kapinfo.DestinationRunway;
 	}
-	setCallsignApproachRunwayMap(kapinfo.Callsign, incursionRunway);
+	SetCallsignApproachRunwayMap(kapinfo.Callsign, incursionRunway);
 
 	// ignore depature == arrival airport
 	if (kapinfo.DepartureAirport == kapinfo.DestinationAirport)
@@ -881,12 +790,12 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	{
 		if (!kapinfo.IsInRKRR() && !kapinfo.IsDestinationRKRR())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "OUT_OF_FIR");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "OUT_OF_FIR");
 			return;
 		}
 
 		// near AGAVO
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["AGAVO"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["AGAVO"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
 		{
 			// RVSM(ft)
 			if (kapinfo.FinalAltitude == 21700 || kapinfo.FinalAltitude == 23600 || kapinfo.FinalAltitude == 25600 || kapinfo.FinalAltitude == 27600 || kapinfo.FinalAltitude == 30100 || kapinfo.FinalAltitude == 32100 || kapinfo.FinalAltitude == 34100 || kapinfo.FinalAltitude == 36100 || kapinfo.FinalAltitude == 38100 || kapinfo.FinalAltitude == 40100)
@@ -897,64 +806,64 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 			{
 				if (kapinfo.DestinationAirport == "ZSWH" || kapinfo.DestinationAirport == "ZSYT")
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 22000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 24000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 26000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 28000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 30000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 32000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 34000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 36000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 38000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 40000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
 					return;
 				}
 			}
 		}
 
 		// near GOLOT
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["GOLOT"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["GOLOT"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
 		{
 			// RVSM(ft)
 			if (kapinfo.FinalAltitude == 21700 || kapinfo.FinalAltitude == 23600 || kapinfo.FinalAltitude == 25600 || kapinfo.FinalAltitude == 27600 || kapinfo.FinalAltitude == 30100 || kapinfo.FinalAltitude == 32100 || kapinfo.FinalAltitude == 34100 || kapinfo.FinalAltitude == 36100 || kapinfo.FinalAltitude == 38100 || kapinfo.FinalAltitude == 40100)
@@ -965,64 +874,64 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 			{
 				if (kapinfo.DestinationAirport == "ZYTX")
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 22000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 24000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 26000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 28000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 30000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 32000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 34000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 36000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 38000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 40000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
 					return;
 				}
 			}
 		}
 
 		// near TOMUK
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["TOMUK"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["TOMUK"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
 		{
 			// RVSM(ft)
 			if (kapinfo.FinalAltitude == 21700 || kapinfo.FinalAltitude == 23600 || kapinfo.FinalAltitude == 25600 || kapinfo.FinalAltitude == 27600 || kapinfo.FinalAltitude == 30100 || kapinfo.FinalAltitude == 32100 || kapinfo.FinalAltitude == 34100 || kapinfo.FinalAltitude == 36100 || kapinfo.FinalAltitude == 38100 || kapinfo.FinalAltitude == 40100)
@@ -1033,64 +942,64 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 			{
 				if (kapinfo.DestinationAirport == "ZYTL")
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 22000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 24000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 26000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 28000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 30000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 32000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 34000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 36000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 38000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 40000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
 					return;
 				}
 			}
 		}
 
 		// near VASRO
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["VASRO"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["VASRO"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
 		{
 			// RVSM(ft)
 			if (kapinfo.FinalAltitude == 21700 || kapinfo.FinalAltitude == 23600 || kapinfo.FinalAltitude == 25600 || kapinfo.FinalAltitude == 27600 || kapinfo.FinalAltitude == 30100 || kapinfo.FinalAltitude == 32100 || kapinfo.FinalAltitude == 34100 || kapinfo.FinalAltitude == 36100 || kapinfo.FinalAltitude == 38100 || kapinfo.FinalAltitude == 40100)
@@ -1101,59 +1010,59 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 			{
 				if (kapinfo.FinalAltitude == 22000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL217/6600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 24000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL236/7200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 26000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL256/7800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 28000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL276/8400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 30000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL301/9200m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 32000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL321/9800m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 34000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL341/10400m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 36000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL361/11000m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 38000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL381/11600m");
 					return;
 				}
 				if (kapinfo.FinalAltitude == 40000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL401/12200m");
 					return;
 				}
 			}
 		}
 
 		// near LAMEN
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["LAMEN"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["LAMEN"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsWestBoundFlying())
 		{
 			if (kapinfo.DestinationAirport == "ZSPD" ||
 				kapinfo.DestinationAirport == "ZSSS" ||
@@ -1167,7 +1076,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 				if (kapinfo.FinalAltitude != 22000 && kapinfo.FinalAltitude != 24000 && kapinfo.FinalAltitude != 26000 &&
 					kapinfo.TempAltitude != 22000 && kapinfo.TempAltitude != 24000 && kapinfo.TempAltitude != 26000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL220/240/260");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL220/240/260");
 					return;
 				}
 			}
@@ -1176,74 +1085,74 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 				if (kapinfo.FinalAltitude != 24000 && kapinfo.FinalAltitude != 26000 && kapinfo.FinalAltitude != 28000 && kapinfo.FinalAltitude != 30000 &&
 					kapinfo.FinalAltitude != 32000 && kapinfo.FinalAltitude != 34000 && kapinfo.FinalAltitude != 36000 && kapinfo.FinalAltitude != 38000 && kapinfo.FinalAltitude != 40000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL240 or higher");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL240 or higher");
 					return;
 				}
 			}
 		}
 
 		// near ADNUR
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["ADNUR"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["ADNUR"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
 		{
 			if (kapinfo.DestinationAirport == "UHWW")
 			{
 				if (kapinfo.FinalAltitude != 25000 && kapinfo.FinalAltitude != 23000 && kapinfo.FinalAltitude != 21000 && kapinfo.FinalAltitude != 19000 &&
 					kapinfo.FinalAltitude != 17000 && kapinfo.FinalAltitude != 15000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250 or lower");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250 or lower");
 					return;
 				}
 			}
 		}
 
 		// near RIVAT
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["RIVAT"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["RIVAT"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
 		{
 			if (kapinfo.DestinationAirport == "UHWW")
 			{
 				if (kapinfo.FinalAltitude != 25000 && kapinfo.FinalAltitude != 23000 && kapinfo.FinalAltitude != 21000 && kapinfo.FinalAltitude != 19000 &&
 					kapinfo.FinalAltitude != 17000 && kapinfo.FinalAltitude != 15000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250 or lower");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250 or lower");
 					return;
 				}
 			}
 		}
 
 		// near INVOK
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["INVOK"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["INVOK"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
 			if (kapinfo.DestinationAirport == "RJFF")
 			{
 				if (kapinfo.FinalAltitude != 25000 && kapinfo.TempAltitude != 25000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250");
 					return;
 				}
 			}
 		}
 
 		// near APELA
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["APELA"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["APELA"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
 			if (kapinfo.DestinationAirport == "RJFF")
 			{
 				if (kapinfo.FinalAltitude != 25000 && kapinfo.TempAltitude != 25000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250");
 					return;
 				}
 			}
 		}
 
 		// near BESNA
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["BESNA"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["BESNA"]) < FLIGHT_LEVEL_CHANGE_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
 			if (kapinfo.DestinationAirport == "RJFF")
 			{
 				if (kapinfo.FinalAltitude != 25000 && kapinfo.TempAltitude != 25000)
 				{
-					setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250");
+					SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "FL250");
 					return;
 				}
 			}
@@ -1252,135 +1161,135 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 		// start of hand-off checks ------------------------------
 
 		// near MUGUS
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["MUGUS"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["MUGUS"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near ATOTI
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["ATOTI"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["ATOTI"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near AGAVO
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["AGAVO"]) < HANDOFF_DISTANCE_NM && kapinfo.IsWestBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["AGAVO"]) < HANDOFF_DISTANCE_NM && kapinfo.IsWestBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near LAMEN
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["LAMEN"]) < HANDOFF_DISTANCE_NM && kapinfo.IsWestBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["LAMEN"]) < HANDOFF_DISTANCE_NM && kapinfo.IsWestBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near P2
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["P2"]) < HANDOFF_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["P2"]) < HANDOFF_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near MESOV
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["MESOV"]) < HANDOFF_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["MESOV"]) < HANDOFF_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near KANSU
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["KANSU"]) < HANDOFF_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["KANSU"]) < HANDOFF_DISTANCE_NM && kapinfo.IsNorthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near ANDOL
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["ANDOL"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["ANDOL"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near IGRAS
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["IGRAS"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["IGRAS"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near LANAT
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["LANAT"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["LANAT"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near SAPRA
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["SAPRA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["SAPRA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near KALEK
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["KALEK"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["KALEK"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near INVOK
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["INVOK"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["INVOK"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near APELA
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["APELA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["APELA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near BESNA
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["BESNA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["BESNA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near SAMDO
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["SAMDO"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["SAMDO"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near RUGMA
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["RUGMA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["RUGMA"]) < HANDOFF_DISTANCE_NM && kapinfo.IsSouthBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near ONIKU
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["ONIKU"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["ONIKU"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 
 		// near BEDAR
-		if (kapinfo.CalculateDistanceInNm(fir_boundary_fix_map["BEDAR"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
+		if (kapinfo.CalculateDistanceInNm(gFirBoundaryFixMap["BEDAR"]) < HANDOFF_DISTANCE_NM && kapinfo.IsEastBoundFlying())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_HAND_OFF");
 			return;
 		}
 	}
@@ -1390,17 +1299,17 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	// pre check (high priority) ----------------------------------------------------
 	if (kapinfo.CurrentSquawk == "7500")
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_RED, "%s", "HIJACK");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_RED, "%s", "HIJACK");
 		return;
 	}
 	if (kapinfo.CurrentSquawk == "7600")
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_RED, "%s", "RADIO_FAIL");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_RED, "%s", "RADIO_FAIL");
 		return;
 	}
 	if (kapinfo.CurrentSquawk == "7700")
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_RED, "%s", "EMERGENCY");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_RED, "%s", "EMERGENCY");
 		return;
 	}
 
@@ -1415,7 +1324,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	{
 		if (kapinfo.IsMoving())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SET_SQ");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SET_SQ");
 			return;
 		}
 	}
@@ -1425,7 +1334,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 		if (!kapinfo.IsSquawkCodeMatched())
 		{
 			string sq = string("SQ:") + kapinfo.PlanSquawk;
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", sq.c_str());
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", sq.c_str());
 			return;
 		}
 	}
@@ -1435,7 +1344,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 		if (!kapinfo.IsSquawkCodeMatched())
 		{
 			string sq = string("SQ:") + kapinfo.PlanSquawk;
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", sq.c_str());
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", sq.c_str());
 			return;
 		}
 
@@ -1443,7 +1352,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 		{
 			if (flightType < TAXI_TO_GATE)
 			{
-				setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SQ_C");
+				SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SQ_C");
 				return;
 			}
 		}
@@ -1451,7 +1360,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 
 	if (flightType == READY_FOR_DEP)
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "READY_DEP");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "READY_DEP");
 		return;
 	}
 
@@ -1464,7 +1373,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 		// check scratch pad is empty
 		if (!kapinfo.ScratchPadString.empty())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CLR_SCRATCH");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CLR_SCRATCH");
 			return;
 		}
 	}
@@ -1473,7 +1382,7 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	{
 		if (kapinfo.Altitude < 13000 && !(kapinfo.IsClearedApproach() || kapinfo.IsClearedVisualApproach()))
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CLRD_APPR");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CLRD_APPR");
 			return;
 		}
 	}
@@ -1482,14 +1391,14 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	{
 		if (kapinfo.Altitude < 4000 && FlightPlan.GetTrackingControllerIsMe())
 		{
-			setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CLRD_LAND");
+			SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CLRD_LAND");
 			return;
 		}
 	}
 
 	if (flightType == LANDING_ROLLING)
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SAY_TAXI");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SAY_TAXI");
 		return;
 	}
 
@@ -1508,35 +1417,35 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 	// -- advisories ----------------------------------------------------------------
 	if (kapinfo.PlanSquawk == "2000" || kapinfo.PlanSquawk == "7000" || kapinfo.PlanSquawk == "0000" || kapinfo.PlanSquawk == "")
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CHANGE_SQ");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "CHANGE_SQ");
 		return;
 	}
 	if (kapinfo.isVFR && !kapinfo.PlanSquawk.starts_with("12"))
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SET_VFR_SQ");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SET_VFR_SQ");
 		return;
 	}
 	if (!kapinfo.isVFR && kapinfo.PlanSquawk.starts_with("12"))
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SET_IFR_SQ");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "SET_IFR_SQ");
 		return;
 	}
 
 	if (kapinfo.IsWestBoundPlan() && kapinfo.IsFinalOddLevel())
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_EVEN_ALT");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_EVEN_ALT");
 		return;
 	}
 
 	if (kapinfo.IsEastBoundPlan() && kapinfo.IsFinalEvenLevel())
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_ODD_ALT");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NEED_ODD_ALT");
 		return;
 	}
 
 	if (!kapinfo.isVFR && kapinfo.IsDestinationRKRR() && kapinfo.DestinationRunway.empty())
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NO_RWY");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "NO_RWY");
 		return;
 	}
 
@@ -1548,20 +1457,20 @@ void CKAPChecker::OnGetTagItem(CFlightPlan FlightPlan, CRadarTarget RadarTarget,
 		{
 			if (kapinfo.NeedExpeditedDescent())
 			{
-				setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "DES:%.0f", properAltitude / 100.0);
+				SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "DES:%.0f", properAltitude / 100.0);
 				return;
 			}
 
 			if (kapinfo.NeedDescent())
 			{
-				setTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "DES:%.0f", properAltitude / 100.0);
+				SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_DEFAULT, 0, "DES:%.0f", properAltitude / 100.0);
 			}
 		}
 	}
 
 	if (kapinfo.isHearingMyFrequency && !kapinfo.IsInRKRR() && !kapinfo.IsDestinationRKRR())
 	{
-		setTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "HEAR_MY_FREQ");
+		SetTag(sItemString, pColorCode, pRGB, TAG_COLOR_RGB_DEFINED, RGB_YELLOW, "%s", "HEAR_MY_FREQ");
 		return;
 	}
 }

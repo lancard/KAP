@@ -1,30 +1,51 @@
 #pragma once
-#define PROGRAM_VERSION "3.9.4"
-#include <SDKDDKVer.h>
-#include <afxwin.h>
-#include <string>
-#include <algorithm>
-#include <mutex>
-#include <unordered_map>
-#include <winhttp.h>
-#pragma comment(lib, "winhttp.lib")
-#include "EuroScopePlugIn.h"
-
-using namespace std;
-using namespace EuroScopePlugIn;
+#define PROGRAM_VERSION "4.0.0"
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <thread>
+#include <unordered_set>
+#include "KAPGlobals.h"
 
 class CKAPScreen;
+
+enum class HttpRequestType
+{
+	TransceiverData,
+	ControllerData
+};
+
+struct HttpRequest
+{
+	HttpRequestType Type;
+	std::string Key;
+	std::string Url;
+};
+
+struct HttpResult
+{
+	HttpRequestType Type;
+	std::string Key;
+	std::string Text;
+};
 
 class CKAPChecker : public EuroScopePlugIn::CPlugIn
 {
 private:
 	CKAPScreen* m_screen = nullptr;
 
-	mutex callsignApproachRunwayMapMutex;
-	unordered_map<string, string> callsignApproachRunwayMap;
+	std::mutex m_approachRunwayMutex;
+	std::unordered_map<std::string, std::string> m_approachRunwayMap;
 
-	atomic<bool> terminateSignal{false};
-	thread transceiverWorkerThread;
+	std::atomic<bool> m_terminateSignal{false};
+	std::thread m_workerThread;
+	std::condition_variable m_workerWakeCondition;
+
+	std::mutex m_httpQueueMutex;
+	std::deque<HttpRequest> m_pendingHttpRequests;
+	std::deque<HttpResult> m_completedHttpResults;
+	std::unordered_set<std::string> m_activeHttpRequests;
+
 public:
 	CKAPChecker();
 	~CKAPChecker();
@@ -36,7 +57,7 @@ public:
 	const int TAG_ITEM_KAP_DESTINATION_AIRPORT = 7531;
 
 	bool OnCompileCommand(const char *sCommand);
-	void OnGetTagItem(CFlightPlan FlightPlan, EuroScopePlugIn::CRadarTarget RadarTarget,
+	void OnGetTagItem(EuroScopePlugIn::CFlightPlan FlightPlan, EuroScopePlugIn::CRadarTarget RadarTarget,
 					  int ItemCode,
 					  int TagData,
 					  char sItemString[16],
@@ -44,13 +65,13 @@ public:
 					  COLORREF *pRGB,
 					  double *pFontSize);
 
-	void setTag(char *target, int *targetColorCode, COLORREF *targetColor, int colorCode, COLORREF color, const char *format, ...);
+	void SetTag(char *target, int *targetColorCode, COLORREF *targetColor, int colorCode, COLORREF color, const char *format, ...);
 
-	void clearApproachRunwayMap();
-	void setCallsignApproachRunwayMap(const string& callsign, const string& runway);
-	void getApproachRunwayMapCopy(unordered_map<string, string>& outputMap);
+	void ClearApproachRunwayMap();
+	void SetCallsignApproachRunwayMap(const std::string& callsign, const std::string& runway);
+	void GetApproachRunwayMapCopy(std::unordered_map<std::string, std::string>& outputMap);
 
-	CRadarScreen *OnRadarScreenCreated(const char *sDisplayName,
+	EuroScopePlugIn::CRadarScreen *OnRadarScreenCreated(const char *sDisplayName,
 									   bool NeedRadarContent,
 									   bool GeoReferenced,
 									   bool CanBeSaved,
@@ -58,7 +79,11 @@ public:
 
 	void OnTimer(int Counter);
 
-	void GetTransceiverThreadRunner();
+	void RunWorkerThread();
+	void QueueHttpRequest(HttpRequestType type, const std::string &key, const std::string &url);
+	void ProcessTransceiverData(const std::string &text);
+	void ProcessControllerData(const std::string &callsign, const std::string &text);
 
 	int GetMyFrequencyKHz();
+	void RequestControllerInfo(const std::string &callsign);
 };

@@ -60,6 +60,7 @@
       <PrecompiledHeaderFile />
       <PrecompiledHeaderOutputFile />
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -89,6 +90,7 @@
       <PrecompiledHeaderFile />
       <PrecompiledHeaderOutputFile />
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -111,12 +113,14 @@
   <ItemGroup>
     <ClCompile Include="KAP.cpp" />
     <ClCompile Include="KAPChecker.cpp" />
+    <ClCompile Include="KAPGlobals.cpp" />
     <ClCompile Include="KAPScreen.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="KAP.h" />
     <ClInclude Include="EuroScopePlugIn.h" />
     <ClInclude Include="KAPChecker.h" />
+    <ClInclude Include="KAPGlobals.h" />
     <ClInclude Include="KAPScreen.h" />
   </ItemGroup>
   <ItemGroup>
