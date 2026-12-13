@@ -2,7 +2,7 @@
 #include "KAPGlobals.h"
 #include "KAPInfo.h"
 #include "KAPFixes.h"
-#include "KAPScreen.h"
+#include "KAPRadarScreen.h"
 #include "json.hpp"
 
 using namespace std;
@@ -371,7 +371,6 @@ CKAPChecker::CKAPChecker(void) : CPlugIn(EuroScopePlugIn::COMPATIBILITY_CODE,
 	RegisterTagItemType("Approach Advisory", TAG_ITEM_KAP_APP_ADVISORY);
 	RegisterTagItemType("Pilot Frequency", TAG_ITEM_KAP_FREQUENCY);
 	RegisterTagItemType("Destination Airport", TAG_ITEM_KAP_DESTINATION_AIRPORT);
-
 	m_workerThread = thread(&CKAPChecker::RunWorkerThread, this);
 
 	DisplayUserMessage("Message", "KAP", string("KAP Loaded. Please allow 'Standard ES radar screen' drawing in 'plug-ins' menu.").c_str(), false, false, false, false, false);
@@ -400,8 +399,8 @@ bool CKAPChecker::OnCompileCommand(const char *sCommand)
 		string fontsize = message.substr(17); // skip ".atclistfontsize "
 
 		// save to settings
-		if (m_screen)
-			m_screen->SetFontPixelSize(atoi(fontsize.c_str()));
+		for (CKAPRadarScreen *screen : m_radarScreens)
+			screen->SetFontPixelSize(atoi(fontsize.c_str()));
 
 		// send confirmation message
 		DisplayUserMessage("SYSTEM", "SYSTEM", "ATC List Font Size changed and saved successfully.", true, true, false, false, false);
@@ -621,8 +620,17 @@ CRadarScreen *CKAPChecker::OnRadarScreenCreated(const char *sDisplayName,
 												bool CanBeSaved,
 												bool CanBeCreated)
 {
-	m_screen = new CKAPScreen(this);
-	return m_screen;
+	return new CKAPRadarScreen(this);
+}
+
+void CKAPChecker::RegisterRadarScreen(CKAPRadarScreen *screen)
+{
+	m_radarScreens.insert(screen);
+}
+
+void CKAPChecker::UnregisterRadarScreen(CKAPRadarScreen *screen)
+{
+	m_radarScreens.erase(screen);
 }
 
 void CKAPChecker::ClearApproachRunwayMap()

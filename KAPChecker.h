@@ -7,7 +7,7 @@
 #include <unordered_set>
 #include "KAPGlobals.h"
 
-class CKAPScreen;
+class CKAPRadarScreen;
 
 enum class HttpRequestType
 {
@@ -32,7 +32,7 @@ struct HttpResult
 class CKAPChecker : public EuroScopePlugIn::CPlugIn
 {
 private:
-	CKAPScreen* m_screen = nullptr;
+	std::unordered_set<CKAPRadarScreen *> m_radarScreens;
 
 	std::mutex m_approachRunwayMutex;
 	std::unordered_map<std::string, std::string> m_approachRunwayMap;
@@ -86,4 +86,6 @@ public:
 
 	int GetMyFrequencyKHz();
 	void RequestControllerInfo(const std::string &callsign);
+	void RegisterRadarScreen(CKAPRadarScreen *screen);
+	void UnregisterRadarScreen(CKAPRadarScreen *screen);
 };

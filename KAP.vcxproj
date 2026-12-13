@@ -112,16 +112,20 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="KAP.cpp" />
+    <ClCompile Include="KAPAtcList.cpp" />
     <ClCompile Include="KAPChecker.cpp" />
     <ClCompile Include="KAPGlobals.cpp" />
-    <ClCompile Include="KAPScreen.cpp" />
+    <ClCompile Include="KAPOccupiedRunways.cpp" />
+    <ClCompile Include="KAPRadarScreen.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="KAP.h" />
     <ClInclude Include="EuroScopePlugIn.h" />
+    <ClInclude Include="KAPAtcList.h" />
     <ClInclude Include="KAPChecker.h" />
     <ClInclude Include="KAPGlobals.h" />
-    <ClInclude Include="KAPScreen.h" />
+    <ClInclude Include="KAPOccupiedRunways.h" />
+    <ClInclude Include="KAPRadarScreen.h" />
   </ItemGroup>
   <ItemGroup>
     <Library Include="EuroScopePlugInDll.lib" />
