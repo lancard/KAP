@@ -117,6 +117,7 @@
     <ClCompile Include="KAPGlobals.cpp" />
     <ClCompile Include="KAPOccupiedRunways.cpp" />
     <ClCompile Include="KAPRadarScreen.cpp" />
+    <ClCompile Include="KAPWeatherRadar.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="KAP.h" />
@@ -126,6 +127,7 @@
     <ClInclude Include="KAPGlobals.h" />
     <ClInclude Include="KAPOccupiedRunways.h" />
     <ClInclude Include="KAPRadarScreen.h" />
+    <ClInclude Include="KAPWeatherRadar.h" />
   </ItemGroup>
   <ItemGroup>
     <Library Include="EuroScopePlugInDll.lib" />

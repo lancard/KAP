@@ -1,12 +1,14 @@
 #include "KAPRadarScreen.h"
 #include "KAPAtcList.h"
 #include "KAPOccupiedRunways.h"
+#include "KAPWeatherRadar.h"
 #include <cstdlib>
 
 CKAPRadarScreen::CKAPRadarScreen(CKAPChecker *plugin)
 	: m_plugin(plugin),
 	  m_atcList(std::make_unique<CKAPAtcList>(this, plugin)),
-	  m_occupiedRunways(std::make_unique<CKAPOccupiedRunways>(this, plugin))
+	  m_occupiedRunways(std::make_unique<CKAPOccupiedRunways>(this, plugin)),
+	  m_weatherRadar(std::make_unique<CKAPWeatherRadar>(this))
 {
 	const char *fontSize = plugin->GetDataFromSettings("ATCListFontSize");
 	SetFontPixelSize(fontSize ? std::atoi(fontSize) : 11);
@@ -23,6 +25,9 @@ void CKAPRadarScreen::OnAsrContentToBeClosed()
 
 void CKAPRadarScreen::OnRefresh(HDC hDC, int Phase)
 {
+	if (Phase == EuroScopePlugIn::REFRESH_PHASE_BEFORE_TAGS)
+		m_weatherRadar->Draw(hDC);
+
 	if (Phase != EuroScopePlugIn::REFRESH_PHASE_AFTER_TAGS)
 		return;
 
@@ -53,4 +58,9 @@ void CKAPRadarScreen::OnDoubleClickScreenObject(
 void CKAPRadarScreen::SetFontPixelSize(int pixelSize)
 {
 	m_atcList->SetFontPixelSize(pixelSize);
+}
+
+bool CKAPRadarScreen::SetWeatherImageData(const std::string &imageData)
+{
+	return m_weatherRadar->SetImageData(imageData);
 }

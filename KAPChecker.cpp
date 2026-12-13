@@ -3,6 +3,7 @@
 #include "KAPInfo.h"
 #include "KAPFixes.h"
 #include "KAPRadarScreen.h"
+#include "KAPWeatherRadar.h"
 #include "json.hpp"
 
 using namespace std;
@@ -372,6 +373,10 @@ CKAPChecker::CKAPChecker(void) : CPlugIn(EuroScopePlugIn::COMPATIBILITY_CODE,
 	RegisterTagItemType("Pilot Frequency", TAG_ITEM_KAP_FREQUENCY);
 	RegisterTagItemType("Destination Airport", TAG_ITEM_KAP_DESTINATION_AIRPORT);
 	m_workerThread = thread(&CKAPChecker::RunWorkerThread, this);
+	QueueHttpRequest(
+		HttpRequestType::WeatherRadarImage,
+		"",
+		CKAPWeatherRadar::ImageUrl);
 
 	DisplayUserMessage("Message", "KAP", string("KAP Loaded. Please allow 'Standard ES radar screen' drawing in 'plug-ins' menu.").c_str(), false, false, false, false, false);
 }
@@ -576,6 +581,15 @@ void CKAPChecker::RequestControllerInfo(const std::string &callsign)
 		"https://data.vatsim.net/v3/vatsim-data.json");
 }
 
+void CKAPChecker::ProcessWeatherRadarImage(const std::string &imageData)
+{
+	if (!imageData.empty())
+		m_weatherRadarImageData = imageData;
+
+	for (CKAPRadarScreen *screen : m_radarScreens)
+		screen->SetWeatherImageData(imageData);
+}
+
 void CKAPChecker::OnTimer(int Counter)
 {
 	if (Counter % 30 == 0)
@@ -584,6 +598,14 @@ void CKAPChecker::OnTimer(int Counter)
 			HttpRequestType::TransceiverData,
 			"",
 			"https://data.vatsim.net/v3/transceivers-data.json");
+	}
+
+	if (Counter % 180 == 0)
+	{
+		QueueHttpRequest(
+			HttpRequestType::WeatherRadarImage,
+			"",
+			CKAPWeatherRadar::ImageUrl);
 	}
 
 	if (Counter % 60 == 0)
@@ -607,6 +629,10 @@ void CKAPChecker::OnTimer(int Counter)
 		{
 			ProcessControllerData(result.Key, result.Text);
 		}
+		else if (result.Type == HttpRequestType::WeatherRadarImage)
+		{
+			ProcessWeatherRadarImage(result.Text);
+		}
 
 		std::lock_guard<std::mutex> lock(m_httpQueueMutex);
 		m_activeHttpRequests.erase(
@@ -626,6 +652,8 @@ CRadarScreen *CKAPChecker::OnRadarScreenCreated(const char *sDisplayName,
 void CKAPChecker::RegisterRadarScreen(CKAPRadarScreen *screen)
 {
 	m_radarScreens.insert(screen);
+	if (!m_weatherRadarImageData.empty())
+		screen->SetWeatherImageData(m_weatherRadarImageData);
 }
 
 void CKAPChecker::UnregisterRadarScreen(CKAPRadarScreen *screen)

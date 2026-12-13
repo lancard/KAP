@@ -1,5 +1,5 @@
 #pragma once
-#define PROGRAM_VERSION "4.0.0"
+#define PROGRAM_VERSION "4.1.1"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -12,7 +12,8 @@ class CKAPRadarScreen;
 enum class HttpRequestType
 {
 	TransceiverData,
-	ControllerData
+	ControllerData,
+	WeatherRadarImage
 };
 
 struct HttpRequest
@@ -45,6 +46,7 @@ private:
 	std::deque<HttpRequest> m_pendingHttpRequests;
 	std::deque<HttpResult> m_completedHttpResults;
 	std::unordered_set<std::string> m_activeHttpRequests;
+	std::string m_weatherRadarImageData;
 
 public:
 	CKAPChecker();
@@ -83,6 +85,7 @@ public:
 	void QueueHttpRequest(HttpRequestType type, const std::string &key, const std::string &url);
 	void ProcessTransceiverData(const std::string &text);
 	void ProcessControllerData(const std::string &callsign, const std::string &text);
+	void ProcessWeatherRadarImage(const std::string &imageData);
 
 	int GetMyFrequencyKHz();
 	void RequestControllerInfo(const std::string &callsign);
